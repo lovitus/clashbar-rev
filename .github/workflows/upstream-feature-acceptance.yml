@@ -1,0 +1,57 @@
+name: Upstream backport acceptance
+on:
+  push:
+    branches: ['codex/verify-upstream-features-20261130-e']
+
+permissions:
+  contents: read
+
+jobs:
+  backports:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        id: xcode
+        with:
+          xcode-version: latest-stable
+      - name: Verify pinned test core archives
+        id: cores
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          for version in 1.19.30 1.19.34; do
+            core="$RUNNER_TEMP/mihomo-$version"
+            curl -fsSL --max-time 75 --retry 1 \
+              "https://github.com/MetaCubeX/mihomo/releases/download/v$version/mihomo-darwin-arm64-v$version.gz" -o "$core.gz"
+            case "$version" in
+              1.19.30) sum=2c7f3a7904fa1cee291e124123e630e7b1ebd13765dd9bf26c0a28432004d9f4 ;;
+              1.19.34) sum=1a7a20eca63fbbaec90137717465bfde488d0db2a3a79b8fadebf9b2545b6e4c ;;
+            esac
+            echo "$sum  $core.gz" | shasum -a 256 --status -c -
+            gzip -dc "$core.gz" >"$core"
+            chmod 700 "$core"
+          done
+      - name: Reproduce stale latency and unavailable keyboard shortcuts
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=Sources/ClashBar/App/ClashBarApp.swift
+          proxy=Sources/ClashBar/App/Session/Extensions/AppSession+Proxy.swift
+          trap 'git restore -- "$app" "$proxy"' EXIT
+          sed -i '' '/\.keyboardShortcut(entry.key, modifiers: \[.control, .command\])/d' "$app"
+          sed -i '' 's/code == 503 || code == 504/code == 504/' "$proxy"
+          python3 .github/verify-backports.py red
+      - name: Verify full suite, native mode shortcuts, real 503 and active gVisor and mips
+        if: ${{ !cancelled() && steps.cores.outcome == 'success' }}
+        run: |
+          git diff --exit-code
+          chmod u+x .github/hosted-tun-core
+          CLASHBAR_TEST_ACTIVE_TUN_BINARY="$PWD/.github/hosted-tun-core" python3 .github/verify-backports.py green
+      - name: Build Release executable
+        if: ${{ !cancelled() && steps.xcode.outcome == 'success' }}
+        run: swift build -c release --product ClashBar

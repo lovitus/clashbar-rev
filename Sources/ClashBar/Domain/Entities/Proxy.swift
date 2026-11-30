@@ -1,5 +1,10 @@
 import Foundation
 
+struct ProxyLatencyTestKey: Hashable {
+    let group: String
+    let node: String
+}
+
 struct ProxyGroupsResponse: Decodable, Equatable {
     let proxies: [String: ProxyGroup]
 }

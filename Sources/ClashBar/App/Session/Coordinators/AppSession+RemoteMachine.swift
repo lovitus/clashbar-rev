@@ -4,8 +4,14 @@ import Foundation
 extension AppSession {
     func switchToMachineTarget(_ target: MachineTarget) async {
         self.remoteMachineStore.selectTarget(target)
-
         self.cancelPolling()
+        self.apiClient = nil
+        self.geoUpdateClient = nil
+        self.runtimeTunStack = nil
+        self.version = "-"
+        self.settingsErrorMessage = nil
+        self.settingsSavedMessage = nil
+        self.settingsSyncingKey = nil
         self.resetTrafficPresentation()
         self.clearAllLogs()
         self.clearProxyPresentation()
@@ -15,6 +21,7 @@ extension AppSession {
 
         switch target {
         case .local:
+            self.scheduleConfigDirectoryCheck()
             self.appendLog(level: "info", message: self.tr("log.remote.switched_to_local"))
             if let configPath = await self.resolveSelectedConfigPath() {
                 self.applyExternalControllerFromSelectedConfigFile(configPath: configPath)

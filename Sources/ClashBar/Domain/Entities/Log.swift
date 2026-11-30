@@ -40,17 +40,8 @@ struct LogLine: Codable, Equatable {
     let payload: String?
 }
 
-struct DelayMeasurement: Codable, Equatable {
-    let value: Int?
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if let map = try? container.decode([String: Int].self) {
-            self.value = map.values.first
-        } else {
-            self.value = nil
-        }
-    }
+struct DelayMeasurement: Decodable, Equatable {
+    let delay: Int
 }
 
 struct GroupDelayMeasurement: Codable, Equatable {
