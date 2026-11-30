@@ -57,6 +57,7 @@ enum Endpoint {
     case patchConfigs(body: [String: JSONValue])
 
     case groupDelay(name: String, url: String, timeout: Int)
+    case proxyDelay(name: String, url: String, timeout: Int)
 
     case proxies
     case switchProxy(name: String, target: String)
@@ -77,10 +78,11 @@ enum Endpoint {
     case flushFakeIPCache
     case flushDNSCache
     case upgradeCore
+    case updateGeo
 
     var method: HTTPMethod {
         switch self {
-        case .version, .traffic, .memory, .logs, .getConfigs, .groupDelay, .proxies, .proxyProviders,
+        case .version, .traffic, .memory, .logs, .getConfigs, .groupDelay, .proxyDelay, .proxies, .proxyProviders,
              .proxyProvider, .proxyProviderHealthcheck, .proxyProviderProxyHealthcheck, .rules,
              .ruleProviders, .connections:
             .get
@@ -90,7 +92,7 @@ enum Endpoint {
             .patch
         case .closeAllConnections, .closeConnection:
             .delete
-        case .flushFakeIPCache, .flushDNSCache, .upgradeCore:
+        case .flushFakeIPCache, .flushDNSCache, .upgradeCore, .updateGeo:
             .post
         }
     }
@@ -103,6 +105,7 @@ enum Endpoint {
         case .logs: "/logs"
         case .getConfigs, .putConfigs, .patchConfigs: "/configs"
         case let .groupDelay(name, _, _): "/group/\(name.urlPathSegmentEscaped)/delay"
+        case let .proxyDelay(name, _, _): "/proxies/\(name.urlPathSegmentEscaped)/delay"
         case .proxies: "/proxies"
         case let .switchProxy(name, _): "/proxies/\(name.urlPathSegmentEscaped)"
         case .proxyProviders:
@@ -123,6 +126,7 @@ enum Endpoint {
         case .flushFakeIPCache: "/cache/fakeip/flush"
         case .flushDNSCache: "/cache/dns/flush"
         case .upgradeCore: "/upgrade"
+        case .updateGeo: "/upgrade/geo"
         }
     }
 
@@ -132,7 +136,7 @@ enum Endpoint {
             self.optionalQueryItem(name: "level", value: level)
         case let .putConfigs(force):
             force ? [URLQueryItem(name: "force", value: "true")] : []
-        case let .groupDelay(_, url, timeout):
+        case let .groupDelay(_, url, timeout), let .proxyDelay(_, url, timeout):
             self.healthcheckQueryItems(url: url, timeout: timeout)
         case let .proxyProviderHealthcheck(_, url, timeout), let .proxyProviderProxyHealthcheck(_, _, url, timeout):
             self.healthcheckQueryItems(url: url, timeout: timeout)
@@ -149,6 +153,8 @@ enum Endpoint {
             try? JSONSerialization.data(withJSONObject: body.mapValues(\.foundationObject))
         case let .switchProxy(_, target):
             try? JSONSerialization.data(withJSONObject: ["name": target])
+        case .putConfigs:
+            Data("{}".utf8)
         case .upgradeCore:
             try? JSONSerialization.data(withJSONObject: Self.coreUpgradeRequestBody)
         default:
@@ -162,10 +168,13 @@ enum Endpoint {
         case .proxyProviderHealthcheck:
             180
         case let .groupDelay(_, _, timeout),
+             let .proxyDelay(_, _, timeout),
              let .proxyProviderProxyHealthcheck(_, _, _, timeout):
             max(5, TimeInterval(timeout) / 1000.0 + 2)
         case .upgradeCore:
             60
+        case .updateGeo:
+            180
         default:
             2
         }
@@ -206,17 +215,16 @@ enum APIError: Error, LocalizedError {
 }
 
 final class MihomoAPIClient: MihomoAPITransporting, @unchecked Sendable {
-    // Request building reads mutable credentials; guard with lock for thread safety.
-    private let lock = NSLock()
     private let session: URLSession
-    private let decoder = JSONDecoder()
+    private let ownsSession: Bool
 
-    private(set) var controller: String
-    private(set) var secret: String?
+    let controller: String
+    let secret: String?
 
     init(controller: String, secret: String?, session: URLSession? = nil) {
         self.controller = controller
         self.secret = secret
+        self.ownsSession = session == nil
 
         if let session {
             self.session = session
@@ -234,16 +242,15 @@ final class MihomoAPIClient: MihomoAPITransporting, @unchecked Sendable {
         }
     }
 
-    func updateCredentials(controller: String, secret: String?) {
-        self.lock.withLock {
-            self.controller = controller
-            self.secret = secret
+    deinit {
+        if self.ownsSession {
+            self.session.finishTasksAndInvalidate()
         }
     }
 
     func request<T: Decodable>(_ endpoint: Endpoint) async throws -> T {
         let data = try await send(endpoint)
-        return try self.decoder.decode(T.self, from: data)
+        return try JSONDecoder().decode(T.self, from: data)
     }
 
     func requestNoResponse(_ endpoint: Endpoint) async throws {
@@ -284,11 +291,8 @@ final class MihomoAPIClient: MihomoAPITransporting, @unchecked Sendable {
     }
 
     private func buildRequest(for endpoint: Endpoint) throws -> URLRequest {
-        let (controller, secret) = self.lock.withLock {
-            (self.controller, self.secret)
-        }
         let url = try endpointURL(for: endpoint, controller: controller, webSocket: false)
-        var request = self.authorizedRequest(url: url, secret: secret)
+        var request = self.authorizedRequest(url: url, secret: self.secret)
         request.httpMethod = endpoint.method.rawValue
         request.httpBody = endpoint.body
         request.timeoutInterval = endpoint.timeoutInterval
@@ -297,11 +301,8 @@ final class MihomoAPIClient: MihomoAPITransporting, @unchecked Sendable {
     }
 
     private func buildWebSocketRequest(for endpoint: Endpoint) throws -> URLRequest {
-        let (controller, secret) = self.lock.withLock {
-            (self.controller, self.secret)
-        }
         let url = try endpointURL(for: endpoint, controller: controller, webSocket: true)
-        return self.authorizedRequest(url: url, secret: secret)
+        return self.authorizedRequest(url: url, secret: self.secret)
     }
 
     private func endpointURL(for endpoint: Endpoint, controller: String, webSocket: Bool) throws -> URL {
@@ -309,7 +310,7 @@ final class MihomoAPIClient: MihomoAPITransporting, @unchecked Sendable {
         else {
             throw APIError.invalidURL
         }
-        components.path = endpoint.path
+        components.percentEncodedPath = endpoint.path
         if !endpoint.queryItems.isEmpty {
             components.queryItems = endpoint.queryItems
         }
@@ -347,7 +348,7 @@ final class MihomoAPIClient: MihomoAPITransporting, @unchecked Sendable {
 extension String {
     fileprivate var urlPathSegmentEscaped: String {
         var allowed = CharacterSet.urlPathAllowed
-        allowed.remove(charactersIn: "/")
-        return addingPercentEncoding(withAllowedCharacters: allowed) ?? self
+        allowed.remove(charactersIn: "/%?#")
+        return addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
     }
 }

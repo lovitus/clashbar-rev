@@ -2,11 +2,15 @@ import Foundation
 
 enum TunModeError: LocalizedError {
     case runtimeStateMismatch(expected: Bool)
+    case stackMismatch
+    case unsupportedMips
 
     var errorDescription: String? {
         switch self {
         case let .runtimeStateMismatch(expected):
             "TUN runtime state mismatch. expected=\(expected)"
+        case .stackMismatch: "Unexpected TUN stack or enable state"
+        case .unsupportedMips: "mips requires mihomo v1.19.31 or later"
         }
     }
 }
@@ -25,6 +29,7 @@ extension AppSession {
         guard !isTunSyncing else { return }
         guard enabled != isTunEnabled else { return }
 
+        guard let client = try? self.clientOrThrow() else { return }
         isTunSyncing = true
         defer { isTunSyncing = false }
 
@@ -34,8 +39,10 @@ extension AppSession {
             }
 
             guard self.isRemoteTarget || self.isRuntimeRunning else { return }
+            guard self.apiClient === client else { return }
             try await self.patchTunConfig(enable: enabled)
 
+            guard self.apiClient === client else { return }
             let config = try await fetchRuntimeConfigSnapshot()
             let actualState = config.tunEnabled ?? false
             isTunEnabled = actualState
@@ -51,9 +58,71 @@ extension AppSession {
                     message: tr("log.tun.toggle_failed", tr("app.tun.error.runtime_state_mismatch")))
             }
         } catch {
+            guard self.apiClient === client else { return }
             appendLog(level: "error", message: tr("log.tun.toggle_failed", self.tunErrorMessage(error)))
             await self.refreshTunStatusFromRuntimeConfig()
         }
+    }
+
+    func selectTunStack(_ stack: TunStack) async {
+        guard self.isTunToggleEnabled, let client = try? self.clientOrThrow() else { return }
+        self.isTunSyncing = true
+        self.settingsErrorMessage = nil
+        defer { self.isTunSyncing = false }
+        do {
+            if stack == .mips {
+                let version: VersionInfo = try await client.request(.version)
+                guard TunStack.supportsMips(version: version.version) else { throw TunModeError.unsupportedMips }
+            }
+            guard self.apiClient === client else { return }
+            let before: ConfigSnapshot = try await client.request(.getConfigs)
+            guard self.apiClient === client else { return }
+            guard let enabled = before.tunEnabled else { throw TunModeError.stackMismatch }
+            if before.tun?.stack?.lowercased() != stack.rawValue {
+                try await self.writeTunStack(stack, enabled: enabled, using: client)
+            }
+            guard self.apiClient === client else { return }
+            let after = try await self.fetchRuntimeConfigSnapshot()
+            guard self.apiClient === client else { return }
+            guard after.tunEnabled == enabled, self.runtimeTunStack == stack else {
+                // mihomo can acknowledge a failed TUN rebind with HTTP 204 and leave the listener down.
+                if enabled, after.tunEnabled == false, self.runtimeTunStack == stack,
+                   let old = before.tun?.stack.flatMap({ TunStack(rawValue: $0.lowercased()) }), old != stack
+                {
+                    try await self.writeTunStack(old, enabled: true, using: client)
+                    guard self.apiClient === client else { return }
+                    _ = try await self.fetchRuntimeConfigSnapshot()
+                }
+                throw TunModeError.stackMismatch
+            }
+            if !self.isRemoteTarget {
+                self.defaults.set(stack.rawValue, forKey: Self.tunStackKey)
+            }
+        } catch {
+            guard self.apiClient === client else { return }
+            let message = self.tunErrorMessage(error)
+            self.settingsErrorMessage = message
+            self.appendLog(level: "error", message: message)
+            await self.refreshTunStatusFromRuntimeConfig()
+        }
+    }
+
+    private func writeTunStack(_ stack: TunStack, enabled: Bool, using client: MihomoAPIClient) async throws {
+        try await client.requestNoResponse(.patchConfigs(body: [
+            "tun": .object(["enable": .bool(enabled), "stack": .string(stack.rawValue)]),
+        ]))
+    }
+
+    private static let tunStackKey = "clashbar.tun.stack"
+
+    func preferredTunStackForEnable(using client: MihomoAPIClient) async -> TunStack? {
+        guard !self.isRemoteTarget else { return nil }
+        if let saved = self.defaults.string(forKey: Self.tunStackKey).flatMap(TunStack.init(rawValue:)) {
+            if saved != .mips { return saved }
+            let version: VersionInfo? = try? await client.request(.version)
+            if let version, TunStack.supportsMips(version: version.version) { return saved }
+        }
+        return self.selectedConfigDeclaresTunStack() ? nil : .mixed
     }
 
     func prepareTunOverlayForCoreStartup(_ overlay: EditableSettingsSnapshot) async throws -> EditableSettingsSnapshot {
@@ -106,6 +175,10 @@ extension AppSession {
             switch tunModeError {
             case .runtimeStateMismatch:
                 return tr("app.tun.error.runtime_state_mismatch")
+            case .stackMismatch:
+                return tr("app.tun.stack_mismatch")
+            case .unsupportedMips:
+                return tr("app.tun.stack_version")
             }
         }
 
@@ -189,10 +262,11 @@ extension AppSession {
         let client = try clientOrThrow()
         var tunBody: [String: JSONValue] = ["enable": .bool(enable)]
 
-        if enable, await !self.selectedConfigDeclaresTunStack() {
-            tunBody["stack"] = .string("mixed")
+        if enable, let stack = await self.preferredTunStackForEnable(using: client) {
+            tunBody["stack"] = .string(stack.rawValue)
         }
 
+        guard self.apiClient === client else { throw CancellationError() }
         var body: [String: JSONValue] = ["tun": .object(tunBody)]
         if enable {
             body["dns"] = .object(["enable": .bool(true)])
@@ -200,33 +274,35 @@ extension AppSession {
         try await self.makePatchRuntimeConfigUseCase(using: client).execute(body: body)
     }
 
-    func ensureTunMixedStackOnStartupIfNeeded() async {
-        guard self.isRuntimeRunning else { return }
+    func ensureTunStackOnStartupIfNeeded() async {
+        guard !self.isRemoteTarget, self.isRuntimeRunning else { return }
 
         do {
+            let client = try clientOrThrow()
             let config = try await fetchRuntimeConfigSnapshot()
             guard config.tunEnabled == true else { return }
-            let hasConfiguredStack = await self.selectedConfigDeclaresTunStack()
+            let stack = await self.preferredTunStackForEnable(using: client)
+            guard self.apiClient === client else { return }
 
-            let client = try clientOrThrow()
             var body: [String: JSONValue] = [
                 "dns": .object(["enable": .bool(true)]),
             ]
-            if !hasConfiguredStack {
-                body["tun"] = .object(["stack": .string("mixed")])
+            if let stack, config.tun?.stack?.lowercased() != stack.rawValue {
+                body["tun"] = .object(["enable": .bool(true), "stack": .string(stack.rawValue)])
             }
             try await self.makePatchRuntimeConfigUseCase(using: client).execute(body: body)
-            if !hasConfiguredStack {
-                _ = try await fetchRuntimeConfigSnapshot()
+            if body["tun"] != nil, let stack, self.apiClient === client {
+                let after = try await self.fetchRuntimeConfigSnapshot()
+                guard after.tunEnabled == true, self.runtimeTunStack == stack else { throw TunModeError.stackMismatch }
             }
         } catch {
             appendLog(level: "error", message: tr("log.tun.startup_check_failed", self.tunErrorMessage(error)))
         }
     }
 
-    func selectedConfigDeclaresTunStack() async -> Bool {
+    private func selectedConfigDeclaresTunStack() -> Bool {
         guard
-            let configPath = await resolveSelectedConfigPath(),
+            !self.isRemoteTarget, let configPath = self.configRepository.selectedConfig?.path,
             let raw = try? String(contentsOfFile: configPath, encoding: .utf8)
         else {
             return false
