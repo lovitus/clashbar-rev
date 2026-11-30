@@ -364,8 +364,6 @@
 "log.config.changed_restart" = "Config changed, restarting core";
 "log.providers.fetch_proxy_failed" = "Providers refresh: fetch proxy providers failed: %@";
 "log.providers.fetch_rule_failed" = "Providers refresh: fetch rule providers failed: %@";
-"log.providers.config_reload_success" = "Providers refresh: config force reload success";
-"log.providers.config_reload_failed" = "Providers refresh: config force reload failed: %@";
 "log.providers.proxy_update_failed" = "Providers refresh: proxy provider update failed (%@): %@";
 "log.providers.rule_update_failed" = "Providers refresh: rule provider update failed (%@): %@";
 "log.providers.api_unavailable" = "Providers refresh skipped: API unavailable (%@)";

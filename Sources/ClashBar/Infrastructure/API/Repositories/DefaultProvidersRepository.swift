@@ -26,8 +26,4 @@ struct DefaultProvidersRepository: ProvidersRepository, Sendable {
     func updateRuleProvider(name: String) async throws {
         try await self.transport.requestNoResponse(.updateRuleProvider(name: name))
     }
-
-    func reloadConfig(force: Bool) async throws {
-        try await self.transport.requestNoResponse(.putConfigs(force: force))
-    }
 }

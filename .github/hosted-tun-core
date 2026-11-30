@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+[ "$RUNNER_ENVIRONMENT" = github-hosted ] && [ "$RUNNER_OS" = macOS ] || exit 2
+core="$RUNNER_TEMP/mihomo-1.19.34"
+if [ "$#" -eq 5 ] && [ "$5" = -t ]; then
+    exec "$core" "$@"
+fi
+[ "$#" -eq 4 ] && [ "$1" = -d ] && [ "$3" = -f ] && [ "$4" = "$2/config.yaml" ] || exit 2
+# Only the pinned, authenticated loopback core opens utun. Closing the parent's pipe stops it.
+exec sudo -n /usr/bin/python3 -I -c '
+import subprocess, sys
+p = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+try:
+    sys.stdin.buffer.read(1)
+finally:
+    p.terminate()
+    try:
+        p.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+' "$core" "$@"

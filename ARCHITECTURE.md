@@ -425,6 +425,8 @@ python3 Tests/Fixtures/with_mihomo.py "$MIHOMO_CURRENT" "$MIHOMO_OLDER" swift te
 
 隔离的 hosted runner 可提供 `CLASHBAR_TEST_ACTIVE_TUN_BINARY`，指定具备创建 TUN 接口权限的独立 `v1.19.34` 测试内核启动器，关闭其标准输入时结束进程。此项验收先开启 TUN，再依次选择 `gvisor` 和 `mips`，每次回读开关和栈。测试配置关闭自动路由和 DNS 劫持。此前仅对旧版内核验证活动 `gvisor` 的 `CLASHBAR_TEST_ACTIVE_TUN=1` 用法仍可独立运行。
 
+`CLASHBAR_TEST_LOCAL_TUN_BINARY` 可在同一隔离 runner 上指定由 ClashBar 直接管理的回环测试内核启动器。fixture 为它生成一次性控制器口令。验收在活动 TUN 下重新加载订阅和更新规则 Provider，再从控制器核对开关、协议栈、模式以及实际更新的规则数。两条测试连接均以 runner 自身为目的地；按 UUID 关闭一条后，另一条应继续存在。换栈前的流量样本会作废，30 秒内已执行的断连次数继续累计。
+
 ## 后续演进建议
 
 如果后续继续优化，优先顺序建议是：

@@ -158,7 +158,7 @@ actor TrafficLoopMonitor {
         self.generation = generation
         self.isRecovering = false
         self.rapidWatchUntil = 0
-        self.recoveryAttempts.removeAll(keepingCapacity: false)
+        // A listener rebind invalidates samples, but attempts still count until their 30s window expires.
         self.resetSamplingState()
     }
 
@@ -255,13 +255,7 @@ actor TrafficLoopMonitor {
 
     private func accept(generation: UInt64) -> Bool {
         guard generation >= self.generation else { return false }
-        if generation > self.generation {
-            self.generation = generation
-            self.isRecovering = false
-            self.rapidWatchUntil = 0
-            self.recoveryAttempts.removeAll(keepingCapacity: false)
-            self.resetSamplingState()
-        }
+        self.reset(generation: generation)
         return true
     }
 

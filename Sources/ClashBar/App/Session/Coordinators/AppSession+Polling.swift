@@ -221,10 +221,10 @@ extension AppSession {
     }
 
     private func applyRuntimeConfigSnapshot(_ config: ConfigSnapshot) {
-        self.runtimeTunStack = config.tun?.stack.flatMap { TunStack(rawValue: $0.lowercased()) }
         self.updateTrafficLoopRuntime(
             tunEnabled: config.tunEnabled,
-            deviceName: config.tun?.device)
+            deviceName: config.tun?.device,
+            stack: config.tun?.stack.flatMap { TunStack(rawValue: $0.lowercased()) })
         let remoteMode = normalizeMode(config.mode)
         if let remoteMode {
             currentMode = remoteMode

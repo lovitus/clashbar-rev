@@ -79,6 +79,15 @@ final class UpstreamBackportTests: XCTestCase {
         XCTAssertEqual(repeats.count, 1)
         XCTAssertTrue(logs.contains("last distinct output"))
         XCTAssertTrue(logs.contains { $0.contains("119") })
+        for index in 0..<240 { session.appendLog(level: "info", message: "entry \(index)") }
+        XCTAssertEqual(session.errorLogs.count, 200)
+        session.setPanelVisibility(false)
+        XCTAssertEqual(session.errorLogs.count, 20)
+        session.appendLog(level: "warning", message: "probe secret=fixture-only")
+        XCTAssertEqual(session.errorLogs.first?.message, "probe secret=***")
+        session.clearAllLogs()
+        XCTAssertTrue(session.errorLogs.isEmpty)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directories.logsDirectoryURL.path), [])
     }
 
     private func emitFlood(_ process: MihomoProcessManager) {
@@ -89,6 +98,36 @@ final class UpstreamBackportTests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.19)
         }
         process.onLog?("last distinct output")
+    }
+
+    @MainActor
+    func testProfileDefaultPreservesExplicitYamlStacks() async throws {
+        let directories = try self.temporaryDirectories()
+        defer { try? FileManager.default.removeItem(at: directories.homeDirectory) }
+        let session = AppSession(workingDirectoryManager: directories, startBackgroundRefresh: false)
+        session.stopNetworkReachabilityMonitoring(resetState: true)
+        let key = "clashbar.tun.stack"
+        let previous = session.defaults.object(forKey: key)
+        defer { session.defaults.set(previous, forKey: key) }
+        session.defaults.removeObject(forKey: key)
+        let url = directories.configDirectoryURL.appendingPathComponent("stack-shapes.yaml")
+        let profiles: [(String, TunStack?)] = [
+            ("mode: rule\n", .mixed), ("tun:\n  enable: false\n", .mixed),
+            ("tun:\n  stack: system\n", nil), ("tun: {enable: false, stack: system}\n", nil),
+            ("  tun:\n    stack: gvisor\n", nil), ("'tun':\n  'stack': system\n", nil),
+            ("base: &t {stack: system}\ntun:\n  <<: *t\n", nil),
+            (#"{"tun":{"stack":"system"}}"#, nil), (#"{"tun":{"enable":false}}"#, .mixed),
+        ]
+        let client = try session.clientOrThrow()
+        for (profile, expected) in profiles {
+            try Data(profile.utf8).write(to: url, options: .atomic)
+            if session.selectedConfigName != url.lastPathComponent {
+                session.reloadConfigFileList()
+                await session.selectConfigFile(named: url.lastPathComponent)
+            }
+            let stack = await session.preferredTunStackForEnable(using: client)
+            XCTAssertEqual(stack, expected, "Explicit profile syntax must survive the override decision: \(profile)")
+        }
     }
 
     @MainActor

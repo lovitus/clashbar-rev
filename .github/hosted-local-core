@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+[ "$RUNNER_ENVIRONMENT" = github-hosted ] && [ "$RUNNER_OS" = macOS ] || exit 2
+core="$RUNNER_TEMP/mihomo-1.19.34"
+if [ "$#" -eq 5 ] && [ "$5" = -t ]; then
+    exec "$core" "$@"
+fi
+exec /usr/bin/python3 -I -c '
+import json, os, pathlib, sys
+core, *args = sys.argv[1:]
+assert len(args) == 6 and args[::2] == ["-d", "-f", "-ext-ctl"]
+root, path, address = pathlib.Path(args[1]).resolve(), pathlib.Path(args[3]).resolve(), args[5]
+assert path == root / "config/00-test.yaml" and root.name == "clashbar"
+cfg = json.loads(path.read_text())
+assert address == cfg["external-controller"] and address.startswith("127.0.0.1:")
+assert len(cfg["secret"]) >= 32 and not cfg.get("allow-lan", False)
+assert cfg["tun"]["auto-route"] is False and cfg["tun"]["dns-hijack"] == []
+os.execv("/usr/bin/sudo", ["sudo", "-n", core, *args])
+' "$core" "$@"
