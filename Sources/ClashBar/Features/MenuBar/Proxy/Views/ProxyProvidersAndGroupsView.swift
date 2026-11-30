@@ -333,7 +333,9 @@ extension MenuBarRootView {
                     delayText: appSession.delayText(group: group.name, node: node),
                     delayValue: appSession.delayValue(group: group.name, node: node),
                     delayColor: latencyColor(appSession.delayValue(group: group.name, node: node)),
-                    isTesting: false,
+                    isTesting: appSession.proxyLatencyTesting.contains(.init(group: group.name, node: node)),
+                    testLabel: tr("ui.action.test_latency"),
+                    test: { Task { await appSession.refreshNodeLatency(group: group, node: node) } },
                     selected: node == group.now)
                 {
                     dismiss()
@@ -484,58 +486,70 @@ private struct ProxyGroupPopoverNodeItem: View {
     let delayValue: Int?
     let delayColor: Color
     let isTesting: Bool
+    let testLabel: String
+    let test: () -> Void
     let selected: Bool
     let action: () -> Void
 
     @State private var isHovered = false
 
     var body: some View {
-        Button(action: self.action) {
-            HStack(spacing: T.space1) {
-                Image(systemName: self.selected ? "checkmark.circle.fill" : "circle")
-                    .font(.app(size: T.FontSize.caption, weight: .semibold))
-                    .foregroundStyle(self
-                        .selected ? Color(nsColor: .controlAccentColor) : Color(nsColor: .tertiaryLabelColor))
-                    .frame(width: 11, alignment: .center)
+        HStack(spacing: T.space1) {
+            Button(action: self.action) {
+                HStack(spacing: T.space1) {
+                    Image(systemName: self.selected ? "checkmark.circle.fill" : "circle")
+                        .font(.app(size: T.FontSize.caption, weight: .semibold))
+                        .foregroundStyle(self
+                            .selected ? Color(nsColor: .controlAccentColor) : Color(nsColor: .tertiaryLabelColor))
+                        .frame(width: 11, alignment: .center)
 
-                Text(self.title)
-                    .font(.app(size: T.FontSize.body, weight: self.selected ? .semibold : .medium))
-                    .foregroundStyle(self.selected ? Color.primary : Color.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .minimumScaleFactor(T.minimumScale)
-
-                Spacer(minLength: 0)
-
-                if let typeText = self.typeText {
-                    Text(typeText)
-                        .font(.app(size: T.FontSize.caption, weight: .medium))
-                        .foregroundStyle(self.selected ? Color.primary.opacity(0.72) : Color.secondary.opacity(0.82))
+                    Text(self.title)
+                        .font(.app(size: T.FontSize.body, weight: self.selected ? .semibold : .medium))
+                        .foregroundStyle(self.selected ? Color.primary : Color.secondary)
                         .lineLimit(1)
-                        .truncationMode(.tail)
-                        .padding(.horizontal, T.space4)
-                        .padding(.vertical, T.space1)
-                        .background(
-                            RoundedRectangle(cornerRadius: T.cornerRadius, style: .continuous)
-                                .fill(Color(nsColor: .quaternaryLabelColor).opacity(self.selected ? 0.18 : 0.1)))
-                }
+                        .truncationMode(.middle)
+                        .minimumScaleFactor(T.minimumScale)
 
-                Group {
+                    Spacer(minLength: 0)
+
+                    if let typeText = self.typeText {
+                        Text(typeText)
+                            .font(.app(size: T.FontSize.caption, weight: .medium))
+                            .foregroundStyle(self.selected ? Color.primary.opacity(0.72) : Color.secondary
+                                .opacity(0.82))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .padding(.horizontal, T.space4)
+                            .padding(.vertical, T.space1)
+                            .background(
+                                RoundedRectangle(cornerRadius: T.cornerRadius, style: .continuous)
+                                    .fill(Color(nsColor: .quaternaryLabelColor).opacity(self.selected ? 0.18 : 0.1)))
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            Button(action: self.test) {
+                HStack(spacing: T.space1) {
                     if self.isTesting {
                         LatencyLoadingIndicator()
                     } else {
                         self.delayMetricView
+                        Image(systemName: "gauge").font(.caption2)
                     }
                 }
-                .frame(width: 56, alignment: .trailing)
+                .frame(width: 64, alignment: .trailing)
+                .contentShape(Rectangle())
             }
-            .frame(height: T.compactRowHeight)
-            .padding(.horizontal, T.space4)
-            .padding(.vertical, T.space1)
-            .background(
-                RoundedRectangle(cornerRadius: T.cornerRadius, style: .continuous)
-                    .fill(self.rowBackground))
+            .disabled(self.isTesting)
+            .accessibilityLabel("\(self.testLabel) \(self.title)")
+            .help(self.testLabel)
         }
+        .frame(height: T.compactRowHeight)
+        .padding(.horizontal, T.space4)
+        .padding(.vertical, T.space1)
+        .background(
+            RoundedRectangle(cornerRadius: T.cornerRadius, style: .continuous)
+                .fill(self.rowBackground))
         .buttonStyle(.plain)
         .onHover { self.isHovered = $0 }
     }

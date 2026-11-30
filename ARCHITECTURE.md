@@ -407,6 +407,22 @@ L10n.t("some.key", language: .zhHans)
 
 ---
 
+## 永久排除的上游功能
+
+- 规则搜索、按策略分组及配套的 20,000 条规则内存保留策略。此分支保留现有规则预览上限。
+- 通过管理员授权脚本安装系统代理 Helper。此分支沿用 `SMAppService` 的注册与授权流程。
+- 上游 PR #123 的应用、域名、节点累计流量统计。这种统计依赖后台持续处理连接明细。
+
+## 回灌验收
+
+在 GitHub-hosted macOS runner 上，使用对应架构的 mihomo `v1.19.34` 和 `v1.19.30` 可重跑真实 controller 验收。fixture 在独立目录中启动两个只监听回环地址的内核，为测速和 Geo 更新提供本机 HTTP 服务。TUN 初始关闭。
+
+```sh
+python3 Tests/Fixtures/with_mihomo.py "$MIHOMO_CURRENT" "$MIHOMO_OLDER" swift test
+```
+
+两个 fixture 配置均先经过对应内核的 `-t` 校验。订阅验收核对运行模式、重载次数和进程 PID；Geo 验收比对两个目标的数据库内容。仅在隔离的 hosted runner 上，通过 `CLASHBAR_TEST_ACTIVE_TUN=1` 额外检查已开启的 TUN 切栈。该模式需要旧版测试内核具备创建 TUN 接口的权限，测试配置关闭自动路由和 DNS 劫持。
+
 ## 后续演进建议
 
 如果后续继续优化，优先顺序建议是：

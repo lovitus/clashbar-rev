@@ -79,11 +79,8 @@ extension AppSession {
     }
 
     func ensureAPIClient() {
-        if let apiClient {
-            apiClient.updateCredentials(controller: controller, secret: controllerSecret)
-        } else {
-            apiClient = MihomoAPIClient(controller: controller, secret: controllerSecret)
-        }
+        guard apiClient?.controller != controller || apiClient?.secret != controllerSecret else { return }
+        apiClient = MihomoAPIClient(controller: controller, secret: controllerSecret)
     }
 
     func persistEditableSettingsSnapshot() {
