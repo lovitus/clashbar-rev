@@ -45,6 +45,35 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if self.path == "/geosite":
             data = geo_site(b"after.example")
             status = 200
+        elif self.path == "/audit-rules":
+            data = b"payload:\n  - first.example\n"
+            if self.server.advance_rules.is_set():
+                data += b"  - second.example\n"
+            status = 200
+        elif self.path == "/advance-rules":
+            self.server.advance_rules.set()
+        elif self.path == "/hold":
+            self.server.connections_ready.release()
+            self.server.release_connections.wait(45)
+            return
+        elif self.path == "/open-pair":
+            for _ in range(2):
+                peer = socket.create_connection(("127.0.0.1", self.server.mixed_port), timeout=5)
+                self.server.peers.append(peer)
+                target = f"127.0.0.1:{self.server.server_port}"
+                peer.sendall(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode())
+                with peer.makefile("rb") as reply:
+                    if b" 200 " not in reply.readline():
+                        raise RuntimeError("Fixture proxy refused the test tunnel")
+                    while reply.readline() not in (b"\r\n", b""):
+                        pass
+                peer.sendall(f"GET /hold HTTP/1.1\r\nHost: {target}\r\n\r\n".encode())
+                if not self.server.connections_ready.acquire(timeout=5):
+                    raise RuntimeError("Test connection did not reach the local origin")
+        elif self.path == "/close-pair":
+            self.server.release_connections.set()
+            for peer in self.server.peers:
+                peer.close()
         elif self.path in ("/subscription/global", "/subscription/rule"):
             config = dict(self.server.subscription_config, mode=self.path.rsplit("/", 1)[1])
             data = json.dumps(config, ensure_ascii=False).encode()
@@ -89,6 +118,16 @@ def prepare_core(binary, directory, server, cleanup, secret="", managed=False, s
         "rules": ["GEOSITE,cn,DIRECT", "MATCH,DIRECT"],
     }
     if managed:
+        config["log-level"] = "info"
+        with socket.socket() as reserved:
+            reserved.bind(("127.0.0.1", 0))
+            server.mixed_port = reserved.getsockname()[1]
+        config["mixed-port"] = server.mixed_port
+        config["rule-providers"] = {"audit": {
+            "type": "http", "behavior": "domain", "url": f"http://127.0.0.1:{server.server_port}/audit-rules",
+            "path": "./audit-rules.yaml", "interval": 86400,
+        }}
+        config["rules"].insert(0, "RULE-SET,audit,DIRECT")
         server.subscription_config = config
         (directory / "core").mkdir()
         shutil.copy2(binary, directory / "core" / "mihomo")
@@ -123,17 +162,25 @@ def main():
     current, older, *command = sys.argv[1:]
     with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as cleanup:
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+        server.advance_rules = threading.Event()
+        server.connections_ready = threading.Semaphore(0)
+        server.release_connections = threading.Event()
+        server.peers = []
         cleanup.callback(server.server_close)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         cleanup.callback(server.shutdown)
         base = pathlib.Path(root)
         origin = f"http://127.0.0.1:{server.server_port}"
-        first = prepare_core(current, base / "Library/Application Support/clashbar", server, cleanup, managed=True)
+        local_binary = os.environ.get("CLASHBAR_TEST_LOCAL_TUN_BINARY")
+        local_secret = secrets.token_urlsafe(32) if local_binary else ""
+        first = prepare_core(local_binary or current, base / "Library/Application Support/clashbar", server,
+                             cleanup, secret=local_secret, managed=True)
         active_tun_binary = os.environ.get("CLASHBAR_TEST_ACTIVE_TUN_BINARY")
         secret = secrets.token_urlsafe(32)
         second = prepare_core(older, base / "older", server, cleanup, secret=secret,
                               stop_on_eof=os.environ.get("CLASHBAR_TEST_ACTIVE_TUN") == "1" and not active_tun_binary)
         env = dict(os.environ, CLASHBAR_TEST_CURRENT=first, CLASHBAR_TEST_OLDER=second,
+                   CLASHBAR_TEST_LOCAL_SECRET=local_secret,
                    CLASHBAR_TEST_OLDER_SECRET=secret, CLASHBAR_TEST_HTTP=origin, CLASHBAR_TEST_GEO_ROOT=root)
         if active_tun_binary:
             tun_secret = secrets.token_urlsafe(32)

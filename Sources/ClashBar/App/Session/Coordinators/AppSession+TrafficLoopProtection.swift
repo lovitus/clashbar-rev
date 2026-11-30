@@ -10,6 +10,7 @@ extension AppSession {
         guard !self.isRemoteTarget,
               self.coreRepository.isRunning,
               self.isTunEnabled,
+              !self.isTunSyncing,
               let tunDevice = self.currentTunDeviceName?.trimmedNonEmpty,
               self.trafficLoopObservationTask == nil,
               self.trafficLoopRecoveryTask == nil
@@ -38,10 +39,12 @@ extension AppSession {
         self.trafficLoopObservationTask = task
     }
 
-    func updateTrafficLoopRuntime(tunEnabled: Bool?, deviceName: String?) {
+    func updateTrafficLoopRuntime(tunEnabled: Bool?, deviceName: String?, stack: TunStack?) {
         let normalizedDevice = deviceName?.trimmedNonEmpty
         let changed = normalizedDevice != self.currentTunDeviceName
             || (tunEnabled.map { $0 != self.isTunEnabled } ?? false)
+            || stack != self.runtimeTunStack
+        self.runtimeTunStack = stack
         self.currentTunDeviceName = normalizedDevice
         if changed || tunEnabled == false {
             self.resetTrafficLoopProtection()

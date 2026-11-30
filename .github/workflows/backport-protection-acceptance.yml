@@ -1,0 +1,51 @@
+name: Backport protection acceptance
+on:
+  push:
+    branches: ['codex/verify-upstream-guardrails-*']
+permissions:
+  contents: read
+jobs:
+  guardrails:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Verify the two official darwin-arm64 core archives
+        id: setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          for version in 1.19.30 1.19.34; do
+            core="$RUNNER_TEMP/mihomo-$version"
+            curl -fsSL --max-time 75 --retry 1 \
+              "https://github.com/MetaCubeX/mihomo/releases/download/v$version/mihomo-darwin-arm64-v$version.gz" -o "$core.gz"
+            case "$version" in
+              1.19.30) sum=2c7f3a7904fa1cee291e124123e630e7b1ebd13765dd9bf26c0a28432004d9f4 ;;
+              1.19.34) sum=1a7a20eca63fbbaec90137717465bfde488d0db2a3a79b8fadebf9b2545b6e4c ;;
+            esac
+            echo "$sum  $core.gz" | shasum -a 256 --status -c -
+            gzip -dc "$core.gz" >"$core"
+            chmod 700 "$core"
+          done
+      - name: Reproduce previous reload, provider and close-limit regressions
+        run: |
+          git worktree add --quiet --detach "$RUNNER_TEMP/previous" ea0c77ba58b9a8d58d0f4a3ab187b01a8cf1ffbc
+          rsync -a Tests/ "$RUNNER_TEMP/previous/Tests/"
+          cd "$RUNNER_TEMP/previous"
+          python3 "$GITHUB_WORKSPACE/.github/check-guardrails.py" red
+      - name: Verify active local and remote TUN, real providers, targeted close and memory-only logs
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          CLASHBAR_TEST_ACTIVE_TUN_BINARY="$PWD/.github/hosted-tun-core" \
+          CLASHBAR_TEST_LOCAL_TUN_BINARY="$PWD/.github/hosted-local-core" \
+          python3 .github/check-guardrails.py green
+      - name: Build the Release executable
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: swift build -c release --product ClashBar

@@ -16,10 +16,6 @@ extension AppSession {
         case failedValidation(String)
     }
 
-    private func reloadRuntimeConfigUseCase() throws -> ReloadRuntimeConfigUseCase {
-        try ReloadRuntimeConfigUseCase(repository: DefaultRuntimeConfigRepository(transport: self.clientOrThrow()))
-    }
-
     private var validateRemoteConfigUseCase: ValidateCoreConfigUseCase {
         ValidateCoreConfigUseCase(coreRepository: self.coreRepository)
     }
@@ -639,16 +635,30 @@ extension AppSession {
     }
 
     func reloadConfig() async {
+        guard !self.isRemoteTarget else { return }
+        self.ensureAPIClient()
+        guard let client = self.apiClient else { return }
         let actionName = tr("log.action_name.reload_config")
         let expectedTunEnabled = isTunEnabled
 
         do {
-            ensureAPIClient()
-            try await self.reloadRuntimeConfigUseCase().execute(force: false)
-            try await self.restoreTunAfterConfigReloadIfNeeded(expectedEnabled: expectedTunEnabled)
+            let reload = ReloadRuntimeConfigUseCase(repository: DefaultRuntimeConfigRepository(transport: client))
+            self.resetTrafficLoopProtection(clearTunDevice: true)
+            try await reload.execute(force: false)
+            guard self.apiClient === client, self.isRuntimeRunning else { return }
+            try await self.patchTunConfig(enable: expectedTunEnabled, restoringStack: true)
+            guard self.apiClient === client else { return }
+            if self.isTunEnabled != expectedTunEnabled {
+                self.isTunEnabled = expectedTunEnabled
+                self.persistEditableSettingsSnapshot()
+            }
             appendLog(level: "info", message: tr("log.action.success", actionName))
+        } catch is CancellationError {
+            return
         } catch {
+            guard self.apiClient === client else { return }
             appendLog(level: "error", message: tr("log.action.failed", actionName, error.localizedDescription))
+            await self.refreshTunStatusFromRuntimeConfig()
         }
     }
 
@@ -690,7 +700,7 @@ extension AppSession {
 
     private func shouldAutoReloadCurrentConfig(updatedFileNames: Set<String>) -> Bool {
         guard !updatedFileNames.isEmpty else { return false }
-        guard isRuntimeRunning else { return false }
+        guard !self.isRemoteTarget, isRuntimeRunning else { return false }
         return updatedFileNames.contains(selectedConfigName)
     }
 
@@ -828,16 +838,6 @@ extension AppSession {
         let trimmed = rawVersion.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != "-" else { return nil }
         return trimmed
-    }
-
-    private func restoreTunAfterConfigReloadIfNeeded(expectedEnabled: Bool) async throws {
-        guard isRuntimeRunning else { return }
-        try await self.patchTunConfig(enable: expectedEnabled)
-        try await self.verifyTunRuntimeState(expectedEnabled: expectedEnabled)
-        if isTunEnabled != expectedEnabled {
-            isTunEnabled = expectedEnabled
-            persistEditableSettingsSnapshot()
-        }
     }
 
     private func updateRemoteConfigSource(for fileName: String, urlString: String?) {

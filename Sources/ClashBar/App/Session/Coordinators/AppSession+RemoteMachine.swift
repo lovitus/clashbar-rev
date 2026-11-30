@@ -3,6 +3,7 @@ import Foundation
 @MainActor
 extension AppSession {
     func switchToMachineTarget(_ target: MachineTarget) async {
+        self.cancelProviderRefresh(reason: "superseded")
         self.remoteMachineStore.selectTarget(target)
         self.cancelPolling()
         self.apiClient = nil
