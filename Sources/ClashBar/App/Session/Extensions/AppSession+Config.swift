@@ -230,7 +230,7 @@ extension AppSession {
 
         let nextSelectedPath = self.syncSelectedConfigSelection(configRepository.selectedConfig)
         syncConfigDisplayState()
-        self.selectedConfigMonitorSignature = self.currentSelectedConfigMonitorSignature()
+        self.acknowledgeSelectedConfigChange()
 
         appendLog(level: "info", message: tr("log.config.loaded_count", configRepository.availableConfigs.count))
         await restartCoreIfNeededForConfigSwitch(previousPath: previousSelectedPath, nextPath: nextSelectedPath)
@@ -269,7 +269,7 @@ extension AppSession {
         configRepository.selectConfig(matched)
         let nextSelectedPath = self.syncSelectedConfigSelection(matched)
         syncConfigDisplayState()
-        self.selectedConfigMonitorSignature = self.currentSelectedConfigMonitorSignature()
+        self.acknowledgeSelectedConfigChange()
         appendLog(level: "info", message: tr("log.config.selected", fileName))
         await restartCoreIfNeededForConfigSwitch(previousPath: previousSelectedPath, nextPath: nextSelectedPath)
     }
@@ -527,11 +527,10 @@ extension AppSession {
         defer { self.remoteConfigUpdateInFlightNames.remove(fileName) }
 
         do {
-            let resolvedUserAgent: String
-            if let userAgent {
-                resolvedUserAgent = userAgent
+            let resolvedUserAgent: String = if let userAgent {
+                userAgent
             } else {
-                resolvedUserAgent = await remoteSubscriptionUserAgent()
+                await self.remoteSubscriptionUserAgent()
             }
             let result = try await self.updateSingleRemoteConfigFile(
                 named: fileName,
@@ -540,7 +539,7 @@ extension AppSession {
                 userAgent: resolvedUserAgent)
 
             switch result {
-            case .failedValidation(let message):
+            case let .failedValidation(message):
                 self.appendLog(level: "error", message: tr("log.config.remote.update_item_failed", fileName, message))
                 if trigger == .manual {
                     self.markRemoteConfigUpdateFeedback(for: fileName, success: false)
@@ -571,7 +570,10 @@ extension AppSession {
         }
     }
 
-    private func validateAndWriteRemoteConfigData(_ data: Data, to targetURL: URL) async throws -> RemoteConfigUpdateResult {
+    private func validateAndWriteRemoteConfigData(
+        _ data: Data,
+        to targetURL: URL) async throws -> RemoteConfigUpdateResult
+    {
         let directoryURL = targetURL.deletingLastPathComponent()
         let tempURL = directoryURL.appendingPathComponent(
             ".\(UUID().uuidString).\(targetURL.lastPathComponent)",
@@ -598,6 +600,7 @@ extension AppSession {
         } else {
             try FileManager.default.moveItem(at: tempURL, to: targetURL)
         }
+        self.acknowledgeAppWrite(to: targetURL)
         return .validatedAndChanged
     }
 
@@ -693,6 +696,13 @@ extension AppSession {
 
     private func writeConfigData(_ data: Data, to targetURL: URL) throws {
         try configRepository.writeConfigData(data, to: targetURL)
+        self.acknowledgeAppWrite(to: targetURL)
+    }
+
+    private func acknowledgeAppWrite(to url: URL) {
+        if self.configRepository.selectedConfig?.standardizedFileURL == url.standardizedFileURL {
+            self.acknowledgeSelectedConfigChange()
+        }
     }
 
     private func confirmOverwriteConfig(named fileName: String) -> Bool {
