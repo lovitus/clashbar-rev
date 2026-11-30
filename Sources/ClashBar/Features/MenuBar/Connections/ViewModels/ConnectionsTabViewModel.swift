@@ -73,15 +73,32 @@ enum ConnectionsSortOption: String, CaseIterable, Identifiable {
 @MainActor
 final class ConnectionsTabViewModel: ObservableObject {
     private let presentConnectionsUseCase: PresentConnectionsUseCase
+    private let defaults: UserDefaults
+    private static let transportKey = "clashbar.connections.transportFilter"
+    private static let sortKey = "clashbar.connections.sortOption"
 
     @Published var filterText: String = ""
-    @Published var transportFilter: ConnectionsTransportFilter = .all
-    @Published var sortOption: ConnectionsSortOption = .default
+    @Published var transportFilter: ConnectionsTransportFilter {
+        didSet { self.defaults.set(self.transportFilter.rawValue, forKey: Self.transportKey) }
+    }
+
+    @Published var sortOption: ConnectionsSortOption {
+        didSet { self.defaults.set(self.sortOption.rawValue, forKey: Self.sortKey) }
+    }
+
     @Published var hoveredConnectionID: String?
     @Published private(set) var visibleConnections: [ConnectionSummary] = []
 
-    init(presentConnectionsUseCase: PresentConnectionsUseCase = PresentConnectionsUseCase()) {
+    init(
+        presentConnectionsUseCase: PresentConnectionsUseCase = PresentConnectionsUseCase(),
+        defaults: UserDefaults = .standard)
+    {
         self.presentConnectionsUseCase = presentConnectionsUseCase
+        self.defaults = defaults
+        self.transportFilter = defaults.string(forKey: Self.transportKey)
+            .flatMap(ConnectionsTransportFilter.init(rawValue:)) ?? .all
+        self.sortOption = defaults.string(forKey: Self.sortKey)
+            .flatMap(ConnectionsSortOption.init(rawValue:)) ?? .default
     }
 
     func updateVisibleConnections(

@@ -278,7 +278,12 @@
 "app.config.remote_import.alert.success.title" = "订阅导入成功";
 "app.config.remote_import.alert.failure.title" = "订阅导入失败";
 "app.config.validation_failed.title" = "配置校验失败";
-"app.config.validation_failed.message" = "选中的配置文件未通过 mihomo -t 校验，无法启动内核。\n\n文件：%@\n\n详情：\n%@";
+"app.config.validation_failed.message" = "配置文件 %@ 未通过 mihomo -t 校验。";
+"ui.action.copy_details" = "复制详情";
+"ui.action.update_geo" = "更新 Geo 数据";
+"ui.settings.tun_stack" = "TUN 协议栈";
+"app.tun.stack_mismatch" = "内核回读的 TUN 开关或协议栈与预期不一致。";
+"app.tun.stack_version" = "mips 协议栈需要 mihomo v1.19.31 或更高版本。";
 "app.config.validation_failed.startup" = "启动前配置校验失败：%@";
 
 "app.provider_refresh.cancelled_reason" = "Providers 更新已取消 (%@)";

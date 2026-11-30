@@ -2,64 +2,73 @@ import Foundation
 
 @MainActor
 extension AppSession {
-    private var configDirectoryMonitorIntervalNanoseconds: UInt64 {
-        3_000_000_000
-    }
-
     func startConfigDirectoryMonitoringIfNeeded() {
-        guard self.configDirectoryMonitorTask == nil else { return }
-        guard self.ensureConfigDirectoryAvailable() != nil else { return }
-
+        guard self.configDirectoryWatch == nil, let directory = self.ensureConfigDirectoryAvailable() else { return }
+        self.observeConfigDirectory(directory)
         _ = self.configRepository.reloadConfigs()
-        self.selectedConfigMonitorSignature = self.currentSelectedConfigMonitorSignature()
-
-        self.configDirectoryMonitorTask = Task { [weak self] in
-            guard let self else { return }
-            while !Task.isCancelled {
-                do {
-                    try await Task.sleep(nanoseconds: self.configDirectoryMonitorIntervalNanoseconds)
-                } catch {
-                    return
-                }
-                await self.handleConfigDirectoryChangesIfNeeded()
-            }
-        }
+        self.acknowledgeSelectedConfigChange()
     }
 
     func stopConfigDirectoryMonitoring() {
         self.configDirectoryMonitorTask?.cancel()
         self.configDirectoryMonitorTask = nil
+        self.configDirectoryWatch = nil
+        self.selectedConfigWatch = nil
         self.selectedConfigMonitorSignature = nil
         self.pendingConfigChangeRestart = false
     }
 
-    private func handleConfigDirectoryChangesIfNeeded() async {
-        guard !self.isRemoteTarget else { return }
-
-        if self.pendingConfigChangeRestart,
-           self.isRuntimeRunning,
-           !self.isCoreActionProcessing
-        {
-            self.pendingConfigChangeRestart = false
-            self.appendLog(level: "info", message: self.tr("log.config.changed_restart"))
-            await self.restartCore(trigger: .configSwitch)
-            return
+    func scheduleConfigDirectoryCheck() {
+        guard self.configDirectoryWatch != nil, !self.isRemoteTarget else { return }
+        self.configDirectoryMonitorTask?.cancel()
+        self.configDirectoryMonitorTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            guard let self else { return }
+            self.configDirectoryMonitorTask = nil
+            await self.handleConfigDirectoryChangesIfNeeded()
         }
+    }
 
-        guard self.ensureConfigDirectoryAvailable() != nil else { return }
+    private func observeConfigDirectory(_ directory: URL) {
+        // If the directory itself is being replaced, its parent observes its reappearance.
+        let url = FileManager.default.fileExists(atPath: directory.path) ? directory : directory
+            .deletingLastPathComponent()
+        if self.configDirectoryWatch?.stillObserves(url) != true {
+            self.configDirectoryWatch = self.makeConfigWatch(url)
+        }
+    }
 
-        let previousSelectedPath = self.configRepository.selectedConfig?.path
+    private func makeConfigWatch(_ url: URL) -> ConfigFileWatch? {
+        ConfigFileWatch(url: url) { [weak self] in self?.scheduleConfigDirectoryCheck() }
+    }
+
+    func acknowledgeSelectedConfigChange() {
+        if let url = self.configRepository.selectedConfig, self.configDirectoryWatch != nil {
+            if self.selectedConfigWatch?.stillObserves(url) != true {
+                self.selectedConfigWatch = self.makeConfigWatch(url)
+            }
+        } else {
+            self.selectedConfigWatch = nil
+        }
+        self.selectedConfigMonitorSignature = self.currentSelectedConfigMonitorSignature()
+    }
+
+    private func handleConfigDirectoryChangesIfNeeded() async {
+        guard !self.isRemoteTarget, let directory = self.configRepository.configDirectory else { return }
+        self.observeConfigDirectory(directory)
+        guard FileManager.default.fileExists(atPath: directory.path) else { return }
         let previousSelectedSignature = self.selectedConfigMonitorSignature
         _ = self.configRepository.reloadConfigs()
-        let nextSelectedPath = self.syncSelectedConfigStateForMonitoring()
+        self.syncSelectedConfigStateForMonitoring()
         self.syncConfigDisplayState()
-        let nextSelectedSignature = self.currentSelectedConfigMonitorSignature()
-        self.selectedConfigMonitorSignature = nextSelectedSignature
+        self.acknowledgeSelectedConfigChange()
 
-        let didSelectedConfigChange = previousSelectedPath != nextSelectedPath
-        let didSelectedConfigContentChange = previousSelectedSignature != nextSelectedSignature
-        guard didSelectedConfigChange || didSelectedConfigContentChange else { return }
-        guard self.isRuntimeRunning else { return }
+        guard self.pendingConfigChangeRestart || previousSelectedSignature != self.selectedConfigMonitorSignature
+        else { return }
+        guard self.isRuntimeRunning else {
+            self.pendingConfigChangeRestart = false
+            return
+        }
 
         if self.isCoreActionProcessing {
             // Skip restart chaining for in-flight TUN operations; those already include a controlled restart.
@@ -69,26 +78,16 @@ extension AppSession {
             return
         }
 
+        self.pendingConfigChangeRestart = false
         self.appendLog(level: "info", message: self.tr("log.config.changed_restart"))
         await self.restartCore(trigger: .configSwitch)
     }
 
     func currentSelectedConfigMonitorSignature() -> String? {
         guard let selected = self.configRepository.selectedConfig else { return nil }
-        return self.configMonitorSignature(for: selected)
-    }
-
-    private func configMonitorSignature(for fileURL: URL) -> String {
-        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
-        let values = try? fileURL.resourceValues(forKeys: keys)
-        let modifiedAt = values?.contentModificationDate?.timeIntervalSince1970 ?? 0
-        let size = values?.fileSize ?? -1
-        return "\(modifiedAt)-\(size)"
-    }
-
-    private func configFileName(fromPath path: String?) -> String? {
-        guard let path, !path.isEmpty else { return nil }
-        return URL(fileURLWithPath: path).lastPathComponent
+        var info = stat()
+        guard stat(selected.path, &info) == 0 else { return nil }
+        return "\(selected.path):\(info.st_ino):\(info.st_size):\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec)"
     }
 
     @discardableResult
