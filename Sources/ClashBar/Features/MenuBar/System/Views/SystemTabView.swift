@@ -362,6 +362,16 @@ extension MenuBarRootView {
                 self.settingsCardHeader(
                     isRemote ? tr("ui.section.core_settings_remote") : tr("ui.section.core_settings"),
                     symbol: "gearshape.2")
+                self.settingsSelectionRow(.init(
+                    title: tr("ui.settings.tun_stack"),
+                    symbol: "square.3.layers.3d",
+                    valueText: appSession.runtimeTunStack?.rawValue ?? tr("ui.common.unknown"),
+                    options: TunStack.allCases
+                        .filter { $0 != .mips || TunStack.supportsMips(version: appSession.version) },
+                    optionTitle: \.rawValue,
+                    isSelected: { appSession.runtimeTunStack == $0 },
+                    onSelect: { stack in Task { await appSession.selectTunStack(stack) } }))
+                    .disabled(!appSession.isTunToggleEnabled || appSession.isCoreSettingSyncing)
                 ForEach(coreToggleItems, id: \.id) { item in
                     self.settingsToggleRow(
                         item.title,
@@ -402,6 +412,10 @@ extension MenuBarRootView {
                     }
 
                     HStack(spacing: T.space6) {
+                        self.maintenanceActionButton(tr("ui.action.update_geo"), symbol: "globe") {
+                            await appSession.updateGeo()
+                        }
+                        .disabled(appSession.isUpdatingGeo)
                         Button {
                             appSession.showCoreDirectoryInFinder()
                         } label: {

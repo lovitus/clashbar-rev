@@ -270,7 +270,12 @@ extension AppSession {
             "tcp-concurrent": .bool(overlay.tcpConcurrent),
             "log-level": .string(resolvedLogLevel),
         ]
-        let tunBody = await self.tunOverlayPatchBody(enabled: overlay.tunEnabled)
+        guard !self.isRemoteTarget, let client = try? self.clientOrThrow() else { return false }
+        var tunBody: [String: ConfigPatchValue] = ["enable": .bool(overlay.tunEnabled)]
+        if let stack = await self.preferredTunStackForEnable(using: client, includeProfileDefault: overlay.tunEnabled) {
+            tunBody["stack"] = .string(stack.rawValue)
+        }
+        guard self.apiClient === client else { return false }
         body["tun"] = .object(tunBody)
         if overlay.tunEnabled {
             body["dns"] = .object(["enable": .bool(true)])
@@ -325,27 +330,32 @@ extension AppSession {
         successMessage: String,
         syncSystemProxyPort: Bool = true) async -> Bool
     {
+        self.ensureAPIClient()
+        let client = self.apiClient
         self.cancelProxyPortsAutoSave()
         settingsFeedbackClearTask?.cancel()
         settingsFeedbackClearTask = nil
         settingsSyncingKey = syncingKey
         settingsErrorMessage = nil
         settingsSavedMessage = nil
-        defer { settingsSyncingKey = nil }
+        defer { if self.apiClient === client { self.settingsSyncingKey = nil } }
         let shouldSyncSystemProxyPort = syncSystemProxyPort && !self.isRemoteTarget && body.keys.contains { key in
             key == "mixed-port" || key == "port" || key == "socks-port"
         }
         let previousSystemProxyPorts =
             await previousSystemProxyPortsForSyncIfNeeded(shouldSync: shouldSyncSystemProxyPort)
+        guard self.apiClient === client else { return false }
 
         let patchKeysDescription = body.keys.sorted().joined(separator: ", ")
         do {
-            ensureAPIClient()
             appendLog(level: "info", message: "PATCH /configs [\(patchKeysDescription)]")
             try await self.patchRuntimeConfigUseCase().execute(body: body.mapValues(\.jsonValue))
+            guard self.apiClient === client else { return false }
             appendLog(level: "info", message: "PATCH /configs succeeded [\(patchKeysDescription)]")
             await refreshFromAPI(includeSlowCalls: false)
+            guard self.apiClient === client else { return false }
             await self.reconcileEditableSettingsWithRuntimeConfig()
+            guard self.apiClient === client else { return false }
             settingsSavedMessage = successMessage
             self.scheduleSettingsFeedbackAutoClearIfNeeded(message: successMessage)
             await self.syncSystemProxyPortIfNeeded(
@@ -353,6 +363,7 @@ extension AppSession {
                 previousPorts: previousSystemProxyPorts)
             return true
         } catch {
+            guard self.apiClient === client else { return false }
             appendLog(
                 level: "error",
                 message: "PATCH /configs failed [\(patchKeysDescription)]: \(error.localizedDescription)")
@@ -364,6 +375,7 @@ extension AppSession {
             }
             settingsSavedMessage = nil
             await refreshFromAPI(includeSlowCalls: false)
+            guard self.apiClient === client else { return false }
             await self.reconcileEditableSettingsWithRuntimeConfig()
             return false
         }
@@ -513,17 +525,6 @@ extension AppSession {
             SettingsPortField(key: "redir-port", value: settingsRedirPort),
             SettingsPortField(key: "tproxy-port", value: settingsTProxyPort),
         ]
-    }
-
-    private func tunOverlayPatchBody(enabled: Bool) async -> [String: ConfigPatchValue] {
-        var tunBody: [String: ConfigPatchValue] = ["enable": .bool(enabled)]
-        if enabled {
-            let hasConfiguredStack = await self.selectedConfigDeclaresTunStack()
-            if !hasConfiguredStack {
-                tunBody["stack"] = .string("mixed")
-            }
-        }
-        return tunBody
     }
 
     private func validatedPortPatchBody(

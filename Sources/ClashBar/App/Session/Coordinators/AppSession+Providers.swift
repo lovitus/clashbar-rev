@@ -27,10 +27,6 @@ extension AppSession {
         try UpdateRuleProviderUseCase(repository: self.providersRepository())
     }
 
-    private func reloadProvidersConfigUseCase() throws -> ReloadProvidersConfigUseCase {
-        try ReloadProvidersConfigUseCase(repository: self.providersRepository())
-    }
-
     func updateRuleProvider(name: String) async {
         await self.runSingleProviderUpdate(
             actionName: tr("log.action_name.update_rule_provider", name),
@@ -177,14 +173,7 @@ extension AppSession {
 
         publishUpdatingProgress()
 
-        do {
-            try await self.reloadProvidersConfigUseCase().execute(force: true)
-            appendLog(level: "info", message: tr("log.providers.config_reload_success"))
-        } catch {
-            failed += 1
-            appendLog(level: "error", message: tr("log.providers.config_reload_failed", error.localizedDescription))
-        }
-
+        // The core just loaded this profile. Reloading it here would undo the startup overlay.
         guard checkpoint() else { return }
 
         let proxyResult = await self.updateProvidersSequential(

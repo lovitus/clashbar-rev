@@ -13,6 +13,21 @@ enum CoreMode: String, Codable {
     case direct
 }
 
+enum TunStack: String, CaseIterable {
+    case system, gvisor, mixed, mips
+
+    static func supportsMips(version: String) -> Bool {
+        var value = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.hasPrefix("v") { value.removeFirst() }
+        let release = value.prefix { $0 != "+" }
+        let parts = release.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }),
+              let current = AppSemanticVersion(String(release)), let minimum = AppSemanticVersion("1.19.31")
+        else { return false }
+        return current >= minimum
+    }
+}
+
 struct VersionInfo: Codable, Equatable {
     let version: String
 }

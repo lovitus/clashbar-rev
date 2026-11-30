@@ -199,6 +199,7 @@ extension AppSession {
                 using: client,
                 includeProxyGroups: self.activeMenuTab == .proxy)
                 .execute()
+            guard client === self.apiClient else { return }
 
             self.version = snapshot.versionInfo.version
             self.applyRuntimeConfigSnapshot(snapshot.configSnapshot)
@@ -214,6 +215,7 @@ extension AppSession {
     func fetchRuntimeConfigSnapshot() async throws -> ConfigSnapshot {
         let client = try clientOrThrow()
         let config = try await self.makeFetchRuntimeConfigUseCase(using: client).execute()
+        guard client === self.apiClient else { throw CancellationError() }
         self.applyRuntimeConfigSnapshot(config)
         return config
     }
@@ -221,7 +223,8 @@ extension AppSession {
     private func applyRuntimeConfigSnapshot(_ config: ConfigSnapshot) {
         self.updateTrafficLoopRuntime(
             tunEnabled: config.tunEnabled,
-            deviceName: config.tun?.device)
+            deviceName: config.tun?.device,
+            stack: config.tun?.stack.flatMap { TunStack(rawValue: $0.lowercased()) })
         let remoteMode = normalizeMode(config.mode)
         if let remoteMode {
             currentMode = remoteMode
@@ -247,6 +250,8 @@ extension AppSession {
     }
 
     func clearProxyPresentation() {
+        self.proxyPresentationGeneration &+= 1
+        self.proxyLatencyTesting.removeAll()
         proxyGroups = []
         groupLatencies = [:]
         proxyHistoryLatestDelay = [:]
@@ -335,9 +340,11 @@ extension AppSession {
     }
 
     func refreshProxyGroups() async {
+        let generation = self.proxyPresentationGeneration
         await runRefresh {
             let client = try self.clientOrThrow()
             let payload = try await self.makeFetchProxyGroupsAndProvidersUseCase(using: client).execute()
+            guard generation == self.proxyPresentationGeneration, client === self.apiClient else { return }
             self.applyProxyGroupsResponse(payload.groups, proxyProviders: payload.providers)
         }
     }
