@@ -517,7 +517,6 @@ extension AppSession {
                 let runtimeConfig = try await self.fetchRuntimeConfigSnapshot()
                 if runtimeConfig.tunEnabled != true {
                     try await self.patchTunConfig(enable: true)
-                    try await self.verifyTunRuntimeState(expectedEnabled: true)
                     tunRestored = true
                 } else if self.isTunEnabled {
                     tunRestored = true

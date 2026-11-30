@@ -34,6 +34,7 @@ final class ControllerBackportTests: XCTestCase {
             process.stop()
         }
         session.controller = current
+        session.controllerSecret = env["CLASHBAR_TEST_LOCAL_SECRET"]
         session.ensureAPIClient()
         let local = try session.clientOrThrow()
         let _: VersionInfo = try await local.request(.version)
@@ -58,8 +59,16 @@ final class ControllerBackportTests: XCTestCase {
         let preference = session.defaults.object(forKey: key)
         defer { session.defaults.set(preference, forKey: key) }
         session.defaults.removeObject(forKey: key)
+        let explicitProfile = await session.preferredTunStackForEnable(using: local)
+        XCTAssertNil(explicitProfile, "Keep the explicit stack in the real core's JSON profile")
         await session.selectTunStack(.mixed)
         XCTAssertEqual(session.defaults.string(forKey: key), "mixed")
+        await session.reloadConfig()
+        let reloaded: ConfigSnapshot = try await local.request(.getConfigs)
+        XCTAssertEqual(reloaded.tun?.stack?.lowercased(), "mixed", "Reload must preserve the disabled TUN override")
+        XCTAssertEqual(reloaded.tunEnabled, false)
+        try await self.verifyProviderRefreshAndConnectionIsolation(
+            session, local: local, origin: http, activeTun: env["CLASHBAR_TEST_LOCAL_TUN_BINARY"] != nil)
         session.controller = http
         session.ensureAPIClient()
         await session.selectTunStack(.gvisor)
@@ -73,7 +82,7 @@ final class ControllerBackportTests: XCTestCase {
             session.remoteMachineStore.addMachine(target)
             await session.switchToMachineTarget(.remote(target))
         }
-        try await select(current)
+        try await select(current, secret: env["CLASHBAR_TEST_LOCAL_SECRET"])
         let client = try session.clientOrThrow()
         let node = "edge / \u{1F30F}"
         let name = "test (auto) / group"
@@ -157,6 +166,61 @@ final class ControllerBackportTests: XCTestCase {
             }
             try await remote.requestNoResponse(.patchConfigs(body: ["tun": .object(["enable": .bool(false)])]))
         }
+    }
+
+    @MainActor
+    private func verifyProviderRefreshAndConnectionIsolation(
+        _ session: AppSession, local: MihomoAPIClient, origin: String, activeTun: Bool) async throws
+    {
+        func signal(_ path: String) async throws {
+            let url = try XCTUnwrap(URL(string: origin + path))
+            let (_, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+        if activeTun {
+            try await session.applyTunRuntimeChange(enabled: true)
+            await session.selectTunStack(.gvisor)
+            await session.reloadConfig()
+            let restored: ConfigSnapshot = try await local.request(.getConfigs)
+            XCTAssertEqual(restored.tunEnabled, true, "An active local TUN must survive subscription reload")
+            XCTAssertEqual(restored.tun?.stack?.lowercased(), "gvisor")
+            await session.selectTunStack(.mips)
+        }
+        // The profile on disk has a disabled system stack and rule mode.
+        try await local.requestNoResponse(.patchConfigs(body: ["mode": .string("direct"), "log-level": .string("info")]))
+        let before: ProviderSummary = try await local.request(.ruleProviders)
+        XCTAssertEqual(before.providers["audit"]?.ruleCount, 1)
+        try await signal("/advance-rules")
+        try await signal("/open-pair")
+        let open: ConnectionsSnapshot = try await local.request(.connections(interval: nil))
+        let port = try XCTUnwrap(URL(string: origin)?.port)
+        let tunnels = open.connections.filter { $0.metadata?.destinationPort == port }
+        XCTAssertEqual(tunnels.count, 2, "Both test tunnels must reach the loopback origin")
+        let logged = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            MainActor.assumeIsolated {
+                session.errorLogs.contains { $0.source == .mihomo && $0.message.contains("[TCP]") && $0.message.contains(":\(port)") }
+            }
+        }, object: nil)
+        let received = await XCTWaiter.fulfillment(of: [logged], timeout: 5)
+        XCTAssertEqual(received, .completed, "Real proxy traffic must produce an in-memory process log")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: session.workingDirectoryManager.logsDirectoryURL.path), [])
+        session.enqueueProviderRefresh(trigger: .restart)
+        await session.providerRefreshTask?.value
+        let after: ConfigSnapshot = try await local.request(.getConfigs)
+        XCTAssertEqual(after.mode?.lowercased(), "direct", "Provider refresh must preserve live mode")
+        XCTAssertEqual(after.tunEnabled, activeTun, "Provider refresh must preserve the TUN switch")
+        XCTAssertEqual(after.tun?.stack?.lowercased(), activeTun ? "mips" : "mixed", "Provider refresh must preserve the stack")
+        let providers: ProviderSummary = try await local.request(.ruleProviders)
+        XCTAssertEqual(providers.providers["audit"]?.ruleCount, 2, "Provider data must still refresh")
+        if tunnels.count == 2 {
+            await session.closeConnection(id: tunnels[0].id)
+            let remaining: ConnectionsSnapshot = try await local.request(.connections(interval: nil))
+            XCTAssertFalse(remaining.connections.contains { $0.id == tunnels[0].id })
+            XCTAssertTrue(remaining.connections.contains { $0.id == tunnels[1].id }, "Closing one UUID must leave its peer alive")
+        }
+        try await signal("/close-pair")
+        if activeTun { try await session.applyTunRuntimeChange(enabled: false) }
+        await session.selectTunStack(.mixed)
     }
 
     @available(macOS 14.4, *)

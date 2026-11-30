@@ -2,6 +2,21 @@ import XCTest
 @testable import ClashBar
 
 final class TrafficLoopProtectionTests: XCTestCase {
+    func testListenerReplacementKeepsTheRollingCloseLimit() async {
+        let monitor = TrafficLoopMonitor()
+        for _ in 0..<3 {
+            let allowed = await monitor.claimRecoveryAttempt(generation: 0)
+            XCTAssertTrue(allowed)
+        }
+        _ = await monitor.observe(
+            coreUploadBytesPerSecond: 0, coreDownloadBytesPerSecond: 0, tunInterfaceName: "fixture", generation: 1)
+        let afterObservation = await monitor.claimRecoveryAttempt(generation: 1)
+        XCTAssertFalse(afterObservation, "Rebinding a TUN must not grant a fourth close")
+        await monitor.reset(generation: 2)
+        let afterReset = await monitor.claimRecoveryAttempt(generation: 2)
+        XCTAssertFalse(afterReset, "A listener reset must keep the same rolling allowance")
+    }
+
     func testArmsThenRequiresThreeConsecutiveConservationViolations() {
         var state = TrafficLoopProtectionState()
         XCTAssertEqual(state.observe(self.rate()), .armed)

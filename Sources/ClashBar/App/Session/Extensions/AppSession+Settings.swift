@@ -272,7 +272,7 @@ extension AppSession {
         ]
         guard !self.isRemoteTarget, let client = try? self.clientOrThrow() else { return false }
         var tunBody: [String: ConfigPatchValue] = ["enable": .bool(overlay.tunEnabled)]
-        if overlay.tunEnabled, let stack = await self.preferredTunStackForEnable(using: client) {
+        if let stack = await self.preferredTunStackForEnable(using: client, includeProfileDefault: overlay.tunEnabled) {
             tunBody["stack"] = .string(stack.rawValue)
         }
         guard self.apiClient === client else { return false }
