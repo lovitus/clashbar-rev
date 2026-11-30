@@ -285,8 +285,8 @@ final class MihomoProcessManager: MihomoControlling, @unchecked Sendable {
             self.intentionalStop = true
             return self.process
         }
-        Task {
-            await self.stateActor.setIntentionalStop(true)
+        Task { [stateActor] in
+            await stateActor.setIntentionalStop(true)
         }
 
         guard let running else {
@@ -295,9 +295,9 @@ final class MihomoProcessManager: MihomoControlling, @unchecked Sendable {
                 self.intentionalStop = false
                 self.releasePipeHandlesLocked()
             }
-            Task {
-                await self.stateActor.setIntentionalStop(false)
-                await self.stateActor.setStatus(.stopped)
+            Task { [stateActor] in
+                await stateActor.setIntentionalStop(false)
+                await stateActor.setStatus(.stopped)
             }
             return
         }
@@ -355,9 +355,9 @@ final class MihomoProcessManager: MihomoControlling, @unchecked Sendable {
         }
 
         guard outcome.handled else { return }
-        Task {
-            await self.stateActor.setIntentionalStop(false)
-            await self.stateActor.setStatus(.stopped)
+        Task { [stateActor] in
+            await stateActor.setIntentionalStop(false)
+            await stateActor.setStatus(.stopped)
         }
 
         if outcome.intentional {
@@ -636,11 +636,11 @@ final class MihomoProcessManager: MihomoControlling, @unchecked Sendable {
     }
 
     private func wireLogPipe(_ handle: FileHandle) {
+        let lines = ProcessOutputLines()
         handle.readabilityHandler = { [weak self] readable in
             let data = readable.availableData
-            if data.isEmpty { return }
-            guard let line = String(data: data, encoding: .utf8) else { return }
-            self?.onLog?(line.trimmingCharacters(in: .whitespacesAndNewlines))
+            if data.isEmpty { readable.readabilityHandler = nil }
+            lines.consume(data) { self?.onLog?($0) }
         }
     }
 

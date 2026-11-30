@@ -3,11 +3,14 @@ import Foundation
 @MainActor
 extension AppSession {
     func runRefresh(_ block: () async throws -> Void) async {
+        ensureAPIClient()
+        let client = self.apiClient
         do {
-            ensureAPIClient()
             try await block()
+            guard client === self.apiClient else { return }
             apiStatus = .healthy
         } catch {
+            guard client === self.apiClient else { return }
             apiStatus = .degraded
             appendLog(level: "error", message: error.localizedDescription)
         }

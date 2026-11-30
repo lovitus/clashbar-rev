@@ -1,6 +1,6 @@
 import Foundation
 
-struct DefaultMaintenanceRepository: MaintenanceRepository, Sendable {
+struct DefaultMaintenanceRepository: MaintenanceRepository {
     private let transport: any MihomoAPITransporting
 
     init(transport: any MihomoAPITransporting) {
@@ -9,6 +9,10 @@ struct DefaultMaintenanceRepository: MaintenanceRepository, Sendable {
 
     func upgradeCore() async throws -> CoreUpgradeResponse {
         try await self.transport.request(.upgradeCore)
+    }
+
+    func updateGeo() async throws {
+        try await self.transport.requestNoResponse(.updateGeo)
     }
 
     func flushFakeIPCache() async throws {
