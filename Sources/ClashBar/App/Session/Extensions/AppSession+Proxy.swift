@@ -1,3 +1,5 @@
+import Foundation
+
 @MainActor
 extension AppSession {
     private func systemProxyInlineIssue(for error: Error) -> SystemProxyInlineIssue {
@@ -32,10 +34,6 @@ extension AppSession {
         try SwitchProxyNodeUseCase(repository: self.proxyRepository(using: self.clientOrThrow()))
     }
 
-    private func measureGroupLatencyUseCase() throws -> MeasureGroupLatencyUseCase {
-        try MeasureGroupLatencyUseCase(repository: self.proxyRepository(using: self.clientOrThrow()))
-    }
-
     func switchMode(to target: CoreMode) async {
         if !isModeSwitchEnabled || modeSwitchInFlight || target == currentMode { return }
         modeSwitchInFlight = true
@@ -58,7 +56,7 @@ extension AppSession {
         // Never auto-repair from toggle path. Toggle only applies state when helper is already healthy.
         await self.refreshSystemProxyHelperStatus()
         if enabled, self.systemProxyHelperState != .running {
-            systemProxyInlineIssue = nil
+            self.systemProxyInlineIssue = nil
             let reason = self.systemProxyHelperFailureMessage ?? tr("ui.common.unknown")
             appendLog(level: "error", message: tr("log.system_proxy.toggle_failed", reason))
             return
@@ -70,17 +68,17 @@ extension AppSession {
                 do {
                     target = try await resolveSystemProxyTargetFromRuntimeConfig()
                 } catch {
-                    systemProxyInlineIssue = self.systemProxyInlineIssue(for: error)
+                    self.systemProxyInlineIssue = self.systemProxyInlineIssue(for: error)
                     systemProxyActiveDisplay = nil
                     throw error
                 }
 
-                systemProxyInlineIssue = nil
+                self.systemProxyInlineIssue = nil
                 try await applySystemProxy(enabled: true, host: target.host, ports: target.ports)
                 systemProxyActiveDisplay = self.buildSystemProxyDisplayString(host: target.host, ports: target.ports)
             } else {
                 try await applySystemProxy(enabled: false, host: self.controllerHost(), ports: .disabled)
-                systemProxyInlineIssue = nil
+                self.systemProxyInlineIssue = nil
                 systemProxyActiveDisplay = nil
             }
 
@@ -143,32 +141,81 @@ extension AppSession {
     }
 
     func refreshGroupLatency(_ group: ProxyGroup) async {
-        groupLatencyLoading.insert(group.name)
-        defer { groupLatencyLoading.remove(group.name) }
+        let generation = self.proxyPresentationGeneration
+        if await self.measureGroupLatency(group, generation: generation),
+           generation == self.proxyPresentationGeneration
+        {
+            await self.refreshProxyGroups()
+        }
+    }
 
-        let testURL = normalizedHealthcheckURL(group.testUrl) ?? defaultHealthcheckURL
-        let timeout = normalizedHealthcheckTimeout(group.timeout) ?? defaultHealthcheckTimeoutMilliseconds
-        await runRefresh {
-            let response = try await self.measureGroupLatencyUseCase().execute(
-                group: group.name,
-                url: testURL,
-                timeout: timeout)
-            let delays = response.values.filter { $0.value > 0 }
-
-            self.groupLatencies[group.name] = delays
+    private func measureGroupLatency(_ group: ProxyGroup, generation: Int) async -> Bool {
+        guard generation == self.proxyPresentationGeneration,
+              self.groupLatencyLoading.insert(group.name).inserted else { return false }
+        defer {
+            if generation == self.proxyPresentationGeneration { self.groupLatencyLoading.remove(group.name) }
+        }
+        do {
+            let client = try self.clientOrThrow()
+            let useCase = MeasureGroupLatencyUseCase(repository: self.proxyRepository(using: client))
+            let response = try await useCase.execute(
+                group: group.name, url: group.testUrl ?? self.defaultHealthcheckURL,
+                timeout: group.timeout ?? self.defaultHealthcheckTimeoutMilliseconds)
+            guard generation == self.proxyPresentationGeneration, client === self.apiClient else { return false }
+            self.groupLatencies[group.name] = response.values.filter { $0.value > 0 }
+            return true
+        } catch {
+            if generation == self.proxyPresentationGeneration {
+                self.appendLog(
+                    level: "error",
+                    message: self.tr("log.action.failed", group.name, error.localizedDescription))
+            }
+            return false
         }
     }
 
     func refreshAllGroupLatencies(includeHiddenGroups: Bool = false) async {
+        let generation = self.proxyPresentationGeneration
         let groups = includeHiddenGroups
             ? proxyGroups
             : proxyGroups.filter { $0.hidden != true }
-        await withTaskGroup(of: Void.self) { taskGroup in
+        let measured = await withTaskGroup(of: Bool.self) { taskGroup in
             for group in groups {
                 taskGroup.addTask { [weak self] in
-                    await self?.refreshGroupLatency(group)
+                    await self?.measureGroupLatency(group, generation: generation) ?? false
                 }
             }
+            var anySucceeded = false
+            for await result in taskGroup where result {
+                anySucceeded = true
+            }
+            return anySucceeded
+        }
+        if measured, generation == self.proxyPresentationGeneration {
+            await self.refreshProxyGroups()
+        }
+    }
+
+    func refreshNodeLatency(group: ProxyGroup, node: String) async {
+        let key = ProxyLatencyTestKey(group: group.name, node: node)
+        guard self.proxyLatencyTesting.insert(key).inserted else { return }
+        let generation = self.proxyPresentationGeneration
+        defer {
+            if generation == self.proxyPresentationGeneration { self.proxyLatencyTesting.remove(key) }
+        }
+        do {
+            let client = try self.clientOrThrow()
+            let delay = try await self.proxyRepository(using: client).measureNodeLatency(
+                node: node, url: group.testUrl ?? self.defaultHealthcheckURL,
+                timeout: group.timeout ?? self.defaultHealthcheckTimeoutMilliseconds)
+            guard generation == self.proxyPresentationGeneration, client === self.apiClient else { return }
+            self.groupLatencies[group.name, default: [:]][node] = delay
+        } catch {
+            guard generation == self.proxyPresentationGeneration else { return }
+            if case let APIError.statusCode(code, _) = error, code == 503 || code == 504 {
+                self.groupLatencies[group.name, default: [:]][node] = 0
+            }
+            self.appendLog(level: "error", message: self.tr("log.action.failed", node, error.localizedDescription))
         }
     }
 
@@ -178,7 +225,7 @@ extension AppSession {
             node: node,
             fallbackToGroupHistory: fallbackToGroupHistory)
         else { return tr("ui.common.unknown") }
-        if value == 0 { return tr("ui.common.timeout") }
+        if value == 0 { return tr("ui.proxy.latency_failed") }
         return tr("ui.common.latency_ms", value)
     }
 

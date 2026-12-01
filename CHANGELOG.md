@@ -1,3 +1,11 @@
+## v1.2.0
+
+- 日志页在内存中合并重复的内核输出，最多保留 200 条，关闭面板后保留 20 条。查看和清空日志都在内存中完成。
+- 本地 TUN 检测到流量异常放大时，确认唯一涉事连接后才按 UUID 断开。切换协议栈会重新采样，已发起的断连仍计入滚动 30 秒内最多 3 次的上限。
+- 可为本地和远端内核选择 TUN 协议栈。切栈保留当前 TUN 开关状态，本地偏好经内核回读确认后会在重启或订阅重载时恢复。Provider 逐项更新，已有连接可继续使用。
+- 代理组支持单节点测速，失败时显示本次结果。ClashBar 在前台时可用 `⌃⌘1`、`⌃⌘2`、`⌃⌘3` 分别切换规则、全局和直连模式。
+- 配置校验错误支持查看和复制详情，配置文件被编辑器替换后仍能检测更新。连接页记住协议筛选与排序，「更新 Geo 数据」作用于当前选择的内核。
+
 ## v1.1.16
 
 ![macOS](https://img.shields.io/badge/macOS-Supported-000000?style=flat-square&logo=apple) ![Version](https://img.shields.io/badge/Release-v1.1.16-10B981?style=flat-square) ![Channel](https://img.shields.io/badge/Channel-Stable-2563EB?style=flat-square)

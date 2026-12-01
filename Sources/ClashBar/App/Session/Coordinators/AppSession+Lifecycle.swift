@@ -270,11 +270,27 @@ extension AppSession {
         let alert = NSAlert()
         alert.alertStyle = .critical
         alert.messageText = tr("app.config.validation_failed.title")
-        alert.informativeText = tr("app.config.validation_failed.message", fileName, details)
+        alert.informativeText = tr("app.config.validation_failed.message", fileName)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 160))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        let text = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+        text.isEditable = false
+        text.isSelectable = true
+        text.isVerticallyResizable = true
+        text.autoresizingMask = [.width]
+        text.textContainer?.widthTracksTextView = true
+        text.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        text.string = details
+        scroll.documentView = text
+        alert.accessoryView = scroll
         alert.addButton(withTitle: tr("ui.action.ok"))
+        alert.addButton(withTitle: tr("ui.action.copy_details"))
         self.prepareModalWindowPresentation()
         self.configureModalWindow(alert.window)
-        alert.runModal()
+        if alert.runModal() == .alertSecondButtonReturn {
+            self.copyTextToPasteboard(details)
+        }
     }
 
     func configValidationFailureDetails(configPath: String) async -> String? {
@@ -364,7 +380,7 @@ extension AppSession {
             settingsOverlay,
             syncingKey: options.overlaySyncingKey)
         await validateTunPermissionsOnStartup()
-        await ensureTunMixedStackOnStartupIfNeeded()
+        await ensureTunStackOnStartupIfNeeded()
         await self.verifyTunAfterOverlayIfNeeded(overlay: settingsOverlay)
         enqueueProviderRefresh(trigger: options.providerTrigger)
 
@@ -501,7 +517,6 @@ extension AppSession {
                 let runtimeConfig = try await self.fetchRuntimeConfigSnapshot()
                 if runtimeConfig.tunEnabled != true {
                     try await self.patchTunConfig(enable: true)
-                    try await self.verifyTunRuntimeState(expectedEnabled: true)
                     tunRestored = true
                 } else if self.isTunEnabled {
                     tunRestored = true

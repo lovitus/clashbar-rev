@@ -20,7 +20,9 @@ private final class ProcessLogCoalescer: @unchecked Sendable {
 
         var shouldSchedule = false
         self.lock.withLock {
-            if self.pending.count < self.maxPendingChunks {
+            if self.pending.last == message {
+                self.dropped += 1
+            } else if self.pending.count < self.maxPendingChunks {
                 self.pending.append(message)
             } else {
                 self.dropped += 1
@@ -35,17 +37,16 @@ private final class ProcessLogCoalescer: @unchecked Sendable {
 
         guard shouldSchedule else { return }
         let delay = self.flushDelayNanoseconds
-        Task.detached(priority: .utility) { [weak self] in
-            do {
-                try await Task.sleep(nanoseconds: delay)
-            } catch {
-                return
-            }
-
+        Task { @MainActor [weak self] in
             guard let self else { return }
-            let messages = self.drain()
-            guard !messages.isEmpty else { return }
-            await flush(messages)
+            repeat {
+                try? await Task.sleep(nanoseconds: delay)
+                flush(self.drain())
+            } while self.lock.withLock({
+                if !self.pending.isEmpty { return true }
+                self.scheduled = false
+                return false
+            })
         }
     }
 
@@ -53,11 +54,10 @@ private final class ProcessLogCoalescer: @unchecked Sendable {
         self.lock.withLock {
             var messages = self.pending
             if self.dropped > 0 {
-                messages.append("[mihomo log] dropped \(self.dropped) chunks during log flood")
+                messages.append("[mihomo log] suppressed \(self.dropped) repeated or excess messages")
             }
             self.pending.removeAll(keepingCapacity: true)
             self.dropped = 0
-            self.scheduled = false
             return messages
         }
     }
@@ -122,6 +122,8 @@ final class AppSession: ObservableObject {
 
     @Published var proxyGroups: [ProxyGroup] = []
     @Published var groupLatencyLoading: Set<String> = []
+    @Published var proxyLatencyTesting: Set<ProxyLatencyTestKey> = []
+    var proxyPresentationGeneration = 0
     @Published var groupLatencies: [String: [String: Int]] = [:]
     @Published var proxyHistoryLatestDelay: [String: Int] = [:]
     @Published var proxyNodeTypes: [String: String] = [:]
@@ -162,6 +164,7 @@ final class AppSession: ObservableObject {
 
     @Published var isProxySyncing: Bool = false
     @Published var isTunEnabled: Bool = false
+    @Published var runtimeTunStack: TunStack?
     @Published var isTunSyncing: Bool = false
 
     @Published var apiStatus: APIHealth = .unknown {
@@ -170,8 +173,18 @@ final class AppSession: ObservableObject {
 
     @Published var errorLogs: [AppErrorLogEntry] = []
     @Published var startupErrorMessage: String?
-    @Published var coreActionState: CoreActionState = .idle
+    @Published var coreActionState: CoreActionState = .idle {
+        didSet {
+            if self.coreActionState == .idle, self.pendingConfigChangeRestart { self.scheduleConfigDirectoryCheck() }
+        }
+    }
+
     @Published var coreUpgradeState: CoreUpgradeState = .idle
+    @Published var geoUpdateClient: MihomoAPIClient?
+    var isUpdatingGeo: Bool {
+        self.geoUpdateClient != nil && self.geoUpdateClient === self.apiClient
+    }
+
     @Published var providerRefreshStatus: ProviderRefreshStatus = .idle
     @Published var uiLanguage: AppLanguage = .zhHans
     @Published var appearanceMode: AppAppearanceMode = .system
@@ -442,6 +455,8 @@ final class AppSession: ObservableObject {
     var deferredEditableSettingsOverlayTask: Task<Void, Never>?
     var coreUpgradeFeedbackClearTask: Task<Void, Never>?
     var configDirectoryMonitorTask: Task<Void, Never>?
+    var configDirectoryWatch: ConfigFileWatch?
+    var selectedConfigWatch: ConfigFileWatch?
     var trafficDecodeTask: Task<Void, Never>?
     var trafficLoopObservationTask: Task<Void, Never>?
     var trafficLoopRecoveryTask: Task<Void, Never>?

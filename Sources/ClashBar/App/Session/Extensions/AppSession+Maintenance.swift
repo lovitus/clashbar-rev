@@ -49,6 +49,30 @@ extension AppSession {
         }
     }
 
+    func updateGeo() async {
+        guard !self.isUpdatingGeo, self.isRemoteTarget || self.isRuntimeRunning else { return }
+        self.ensureAPIClient()
+        guard let client = self.apiClient else { return }
+        self.geoUpdateClient = client
+        self.settingsErrorMessage = nil
+        self.settingsSavedMessage = nil
+        defer { if self.geoUpdateClient === client { self.geoUpdateClient = nil } }
+        let action = self.tr("ui.action.update_geo")
+        do {
+            try await DefaultMaintenanceRepository(transport: client).updateGeo()
+            guard self.apiClient === client else { return }
+            let message = self.tr("log.action.success", action)
+            self.appendLog(level: "info", message: message)
+            self.settingsSavedMessage = message
+            self.scheduleSettingsFeedbackAutoClearIfNeeded(message: message)
+        } catch {
+            guard self.apiClient === client else { return }
+            let message = self.tr("log.action.failed", action, error.localizedDescription)
+            self.settingsErrorMessage = message
+            self.appendLog(level: "error", message: message)
+        }
+    }
+
     func refreshActiveTab() async {
         await refreshForActivatedTab(activeMenuTab)
     }

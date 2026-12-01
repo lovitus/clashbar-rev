@@ -36,6 +36,10 @@ struct ClashBarApp: App {
                 }
                 .keyboardShortcut("T", modifiers: [.command, .option])
                 .disabled(!self.commandsViewModel.isTunToggleEnabled)
+
+                Divider()
+
+                CoreModeMenuItems(session: self.appDelegate.appSession)
             }
 
             CommandMenu("Panel") {
@@ -97,6 +101,24 @@ struct ClashBarApp: App {
 
     private func tr(_ key: String) -> String {
         L10n.t(key, language: self.commandsViewModel.uiLanguage)
+    }
+}
+
+struct CoreModeMenuItems: View {
+    @ObservedObject var session: AppSession
+
+    private static let shortcuts: [(mode: CoreMode, key: KeyEquivalent)] = [
+        (.rule, "1"), (.global, "2"), (.direct, "3"),
+    ]
+
+    var body: some View {
+        ForEach(Self.shortcuts, id: \.mode) { entry in
+            Button(self.session.tr("ui.mode.\(entry.mode.rawValue)")) {
+                Task { await self.session.switchMode(to: entry.mode) }
+            }
+            .keyboardShortcut(entry.key, modifiers: [.control, .command])
+            .disabled(!self.session.isModeSwitchEnabled)
+        }
     }
 }
 

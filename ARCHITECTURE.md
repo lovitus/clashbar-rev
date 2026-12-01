@@ -407,6 +407,26 @@ L10n.t("some.key", language: .zhHans)
 
 ---
 
+## 永久排除的上游功能
+
+- 规则搜索、按策略分组及配套的 20,000 条规则内存保留策略。此分支保留现有规则预览上限。
+- 通过管理员授权脚本安装系统代理 Helper。此分支沿用 `SMAppService` 的注册与授权流程。
+- 上游 PR #123 的应用、域名、节点累计流量统计。这种统计依赖后台持续处理连接明细。
+
+## 回灌验收
+
+在 GitHub-hosted macOS runner 上，使用对应架构的 mihomo `v1.19.34` 和 `v1.19.30` 可重跑真实 controller 验收。fixture 在独立目录中启动两个只监听回环地址的内核，为测速和 Geo 更新提供本机 HTTP 服务。TUN 初始关闭。
+
+```sh
+python3 Tests/Fixtures/with_mihomo.py "$MIHOMO_CURRENT" "$MIHOMO_OLDER" swift test
+```
+
+每个 fixture 配置均先经过对应内核的 `-t` 校验。订阅验收核对运行模式、重载次数和进程 PID。Geo 验收比对两个目标的数据库内容。菜单验收使用原生 `NSMenu` 分派组合键，并回读当前目标的运行模式。
+
+隔离的 hosted runner 可提供 `CLASHBAR_TEST_ACTIVE_TUN_BINARY`，指定具备创建 TUN 接口权限的独立 `v1.19.34` 测试内核启动器，关闭其标准输入时结束进程。此项验收先开启 TUN，再依次选择 `gvisor` 和 `mips`，每次回读开关和栈。测试配置关闭自动路由和 DNS 劫持。此前仅对旧版内核验证活动 `gvisor` 的 `CLASHBAR_TEST_ACTIVE_TUN=1` 用法仍可独立运行。
+
+`CLASHBAR_TEST_LOCAL_TUN_BINARY` 可在同一隔离 runner 上指定由 ClashBar 直接管理的回环测试内核启动器。fixture 为它生成一次性控制器口令。验收在活动 TUN 下重新加载订阅和更新规则 Provider，再从控制器核对开关、协议栈、模式以及实际更新的规则数。两条测试连接均以 runner 自身为目的地；按 UUID 关闭一条后，另一条应继续存在。换栈前的流量样本会作废，30 秒内已执行的断连次数继续累计。
+
 ## 后续演进建议
 
 如果后续继续优化，优先顺序建议是：
